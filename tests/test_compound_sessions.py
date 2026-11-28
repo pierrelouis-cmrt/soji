@@ -9,7 +9,7 @@ from unittest.mock import patch
 from soji_cli.cleanup import Cleaner,create_plan,digest,validate_plan
 from soji_cli.engine import Scanner
 
-OLD=10*86400
+OLD=90*86400
 
 
 class CompoundSessionTests(unittest.TestCase):
@@ -36,7 +36,7 @@ class CompoundSessionTests(unittest.TestCase):
         s=Scanner([str(self.home)],home=str(self.home),context=False,min_bytes=0);s.run();self.assertFalse(s.error);return s
     def session(self,s):
         return next(f for f in s.findings if f.hint_id=='claude-sessions' and f.path==str(self.transcript))
-    def plan(self,mode='careful',method='trash'):
+    def plan(self,mode='balanced',method='trash'):
         p=create_plan(self.scan(),mode,method=method);self.assertEqual(len(p['items']),1,p['items']);return p
 
     def test_row_measures_members_once_and_excludes_memory(self):
@@ -47,7 +47,8 @@ class CompoundSessionTests(unittest.TestCase):
         rows=[g for g in s.findings if g.hint_id=='claude-sessions']
         self.assertEqual(len(rows),1,'sidecar JSONL must not also be its own row')
         self.assertFalse(any('memory' in m['path'] for g in s.findings for m in g.members))
-        self.assertTrue(f.decide('careful',time.time())[0])
+        self.assertFalse(f.decide('careful',time.time())[0])
+        self.assertTrue(f.decide('balanced',time.time())[0])
     def test_members_cleaned_together_and_undone(self):
         p=self.plan();item=p['items'][0];validate_plan(p)
         self.assertEqual(len(item['members']),3);self.assertTrue(all(m['identity'] for m in item['members']))
@@ -136,6 +137,222 @@ class CompoundSessionTests(unittest.TestCase):
         e=result['entries'][0];self.assertEqual(e['status'],'failed')
         self.assertEqual([m['status'] for m in e['members']],['skipped','failed','skipped'])
         for path in (self.transcript,self.subagents,self.tool_results):self.assertTrue(path.exists())
+
+    def test_claude_profile_nested_memory_inside_sidecar_is_held(self):
+        prof=self.home/'.claude-work/projects/-code-x'
+        t=prof/'work.jsonl';t.parent.mkdir(parents=True,exist_ok=True)
+        t.write_text(json.dumps({'cwd':str(self.home/'code/x')})+'\n')
+        mem=prof/'work/tool-results/MeMoRiEs/notes.md';mem.parent.mkdir(parents=True,exist_ok=True);mem.write_text('keep')
+        self.age(self.home/'.claude-work',OLD)
+        s=self.scan()
+        f=next(g for g in s.findings if g.path==str(t))
+        self.assertTrue(any('memory' in h.lower() for h in f.holds),f.holds)
+        for mode in ('careful','balanced','aggressive'):self.assertFalse(f.decide(mode,time.time())[0],mode)
+
+    def test_sidecar_with_nested_subdirectory_is_conservatively_held(self):
+        one=self.tool_results/'one';one.mkdir(parents=True,exist_ok=True)
+        (one/'a.txt').write_text('nested')
+        self.age(self.home,OLD)
+        s=self.scan();f=self.session(s)
+        self.assertTrue(any('nested directory' in h for h in f.holds),f.holds)
+        for mode in ('careful','balanced','aggressive'):self.assertFalse(f.decide(mode,time.time())[0],mode)
+
+    def test_compound_session_classification_does_not_rescan_unrelated_nodes(self):
+        from soji_cli.catalogs import compound_session
+        from soji_cli.engine import Finding,Node
+        now=time.time()-OLD
+        nodes={f'/unrelated/dir/{i}/file.txt':Node(path=f'/unrelated/dir/{i}/file.txt',size=1,apparent=1,files=1,newest=now,directory=False) for i in range(40000)}
+        transcript=Node(path=str(self.transcript),size=10,apparent=10,files=1,newest=now,directory=False)
+        nodes[transcript.path]=transcript
+        scanner=type('S',(),{'nodes':nodes})()
+        started=time.perf_counter()
+        for _ in range(500):
+            f=Finding(transcript.path,10,10,1,now,'Agent and editor history','sess.jsonl',identity={'inode':1})
+            compound_session(scanner,f,[transcript])
+        elapsed=time.perf_counter()-started
+        self.assertLess(elapsed,1.0,f'compound_session rescanned unrelated nodes: {elapsed:.2f}s')
+
+    def test_nested_memory_appearing_after_fresh_is_refused_in_trash_and_permanent(self):
+        import shutil
+        for method in ('trash','permanent'):
+            with self.subTest(method=method):
+                mem=self.tool_results/'MeMoRiEs'/'keep.md'
+                if mem.parent.exists():shutil.rmtree(mem.parent)
+                self.age(self.home,OLD)
+                p=self.plan('balanced',method=method)
+                cleaner=Cleaner(self.state.parent/('state-'+method),context=False,trash_directory=self.trash)
+                real_fresh=cleaner.fresh
+                def fresh_then_create_memory(item,plan):
+                    ident=real_fresh(item,plan)
+                    mem.parent.mkdir(parents=True,exist_ok=True)
+                    mem.write_text('precious memory')
+                    return ident
+                with patch.object(cleaner,'fresh',side_effect=fresh_then_create_memory):
+                    res=cleaner.apply(p,permanent=method=='permanent')
+                self.assertEqual(res['completed'],0,res)
+                self.assertTrue(mem.exists())
+                self.assertEqual(mem.read_text(),'precious memory')
+                self.assertTrue(self.transcript.exists())
+
+    def test_nested_memory_created_during_or_after_guard_walk_rolls_back_from_trash(self):
+        import shutil
+        # Case 1: memory/notes appears inside flat sidecar during scandir walk.
+        self.age(self.home,OLD)
+        p1=self.plan('balanced',method='trash')
+        c1=Cleaner(self.state.parent/'state-mid-scandir',context=False,trash_directory=self.trash)
+        real_scandir=os.scandir;injected=False;mem=self.tool_results/'memory'/'notes'
+        tst=os.stat(self.tool_results)
+        def scandir_then_inject(fd):
+            nonlocal injected
+            ctx=real_scandir(fd)
+            if not injected and isinstance(fd,int):
+                st=os.fstat(fd)
+                if (st.st_dev,st.st_ino)==(tst.st_dev,tst.st_ino):
+                    mem.parent.mkdir(parents=True,exist_ok=True);mem.write_text('keep during walk')
+                    injected=True
+            return ctx
+        with patch('soji_cli.cleanup.os.scandir',side_effect=scandir_then_inject):
+            res1=c1.apply(p1)
+        self.assertTrue(injected)
+        self.assertEqual(res1['completed'],0,res1)
+        self.assertTrue(mem.exists());self.assertEqual(mem.read_text(),'keep during walk')
+        self.assertTrue(self.transcript.exists())
+        shutil.rmtree(mem.parent)
+        # Case 2: memory/notes appears AFTER pre-move guard returns, right before os.rename to Trash.
+        self.age(self.home,OLD)
+        p2=self.plan('balanced',method='trash')
+        c2=Cleaner(self.state.parent/'state-post-guard',context=False,trash_directory=self.trash)
+        real_guard=c2._pre_move_session_guard;injected2=False
+        def guard_then_inject(rec,*args,**kwargs):
+            nonlocal injected2
+            real_guard(rec,*args,**kwargs)
+            if not injected2 and rec['path']==str(self.tool_results):
+                mem.parent.mkdir(parents=True,exist_ok=True);mem.write_text('keep post guard')
+                injected2=True
+        with patch.object(c2,'_pre_move_session_guard',side_effect=guard_then_inject):
+            res2=c2.apply(p2)
+        self.assertTrue(injected2)
+        self.assertEqual(res2['completed'],0,res2)
+        self.assertTrue(mem.exists());self.assertEqual(mem.read_text(),'keep post guard')
+        self.assertTrue(self.transcript.exists())
+
+    def test_system_trash_swapped_sidecar_rolls_back_and_reports_trash_path_on_conflict(self):
+        import shutil
+        real_open=os.open
+        def deny_trash_open(path,*args,**kwargs):
+            if str(path).endswith('/.Trash'):raise PermissionError('simulated TCC denial')
+            return real_open(path,*args,**kwargs)
+        # 1. Sidecar swapped after final pre-move check: native moves replacement -> rolled back to original path.
+        self.age(self.home,OLD)
+        p1=self.plan('balanced',method='trash')
+        c1=Cleaner(self.state.parent/'state-sys-swap-ok',context=False)
+        self.trash.mkdir(parents=True,exist_ok=True)
+        def fake_native_swap_ok(operation,*args,**kwargs):
+            if operation=='trash':
+                src=Path(args[0]);dest=self.trash/src.name
+                if src==self.tool_results:
+                    # Simulate concurrent replacement swapped in right before FileManager.trashItem.
+                    old_backup=self.home/'old-tool-results'
+                    os.rename(src,old_backup)
+                    src.mkdir();(src/'fresh.txt').write_text('NEW USER DATA')
+                os.rename(src,dest)
+                return {'trashedTo':str(dest)}
+            return [] if operation=='apps' else {'error':'disabled'}
+        with patch('soji_cli.cleanup.os.open',side_effect=deny_trash_open), \
+             patch('soji_cli.platform.native',side_effect=fake_native_swap_ok):
+            res1=c1.apply(p1)
+        self.assertEqual(res1['completed'],0,res1)
+        tool_rec=next(m for m in res1['entries'][0]['members'] if m['path']==str(self.tool_results))
+        self.assertEqual(tool_rec.get('rollback'),'restored-other-identity',tool_rec)
+        self.assertEqual((self.tool_results/'fresh.txt').read_text(),'NEW USER DATA')
+        self.assertTrue(self.transcript.exists())
+        shutil.rmtree(self.tool_results);os.rename(self.home/'old-tool-results',self.tool_results)
+        # 2. Replacement moved to Trash AND original path recreated before rollback -> recover()/report() report trashedTo.
+        self.age(self.home,OLD)
+        p2=self.plan('balanced',method='trash')
+        c2=Cleaner(self.state.parent/'state-sys-swap-conflict',context=False)
+        for item in list(self.trash.iterdir()):
+            if item.is_dir():shutil.rmtree(item)
+            else:item.unlink()
+        def fake_native_swap_conflict(operation,*args,**kwargs):
+            if operation=='trash':
+                src=Path(args[0]);dest=self.trash/(src.name+'-swap-conflict')
+                if src==self.tool_results:
+                    old_backup=self.home/'old-tool-results-2'
+                    os.rename(src,old_backup)
+                    src.mkdir();(src/'fresh.txt').write_text('NEW USER DATA 2')
+                os.rename(src,dest)
+                if src==self.tool_results:
+                    src.mkdir();(src/'newer.txt').write_text('RECREATED')
+                return {'trashedTo':str(dest)}
+            return [] if operation=='apps' else {'error':'disabled'}
+        with patch('soji_cli.cleanup.os.open',side_effect=deny_trash_open), \
+             patch('soji_cli.platform.native',side_effect=fake_native_swap_conflict):
+            res2=c2.apply(p2)
+        self.assertEqual(res2['completed'],0,res2)
+        rec_items=c2.recover()
+        self.assertEqual(len(rec_items),1,rec_items)
+        kept=rec_items[0]['rollbackKept'][0]
+        self.assertIn('trashedTo',kept);self.assertNotIn('stagedPath',kept)
+        self.assertEqual(kept['rollback'],'conflict')
+        self.assertIn('Trash',rec_items[0]['status'])
+        rep=c2.report()[0]
+        self.assertIn(kept['trashedTo'],rep['recovery'])
+
+    def test_system_trash_post_move_memory_rollback_succeeds_without_trash_open_and_reports_trash_path_on_conflict(self):
+        import shutil
+        real_open=os.open
+        def deny_trash_open(path,*args,**kwargs):
+            if str(path).endswith('/.Trash'):raise PermissionError('simulated TCC denial')
+            return real_open(path,*args,**kwargs)
+        # 1. With ~/.Trash open denied, rollback via AT_FDCWD (-2) + absolute source restores sidecar.
+        self.age(self.home,OLD)
+        p1=self.plan('balanced',method='trash')
+        c1=Cleaner(self.state.parent/'state-sys-mem-ok',context=False)
+        self.trash.mkdir(parents=True,exist_ok=True)
+        def fake_native_ok(operation,*args,**kwargs):
+            if operation=='trash':
+                dest=self.trash/Path(args[0]).name
+                os.rename(args[0],dest)
+                if Path(args[0])==self.tool_results:
+                    m=dest/'memory'/'keep.md';m.parent.mkdir(parents=True,exist_ok=True);m.write_text('keep sys')
+                return {'trashedTo':str(dest)}
+            return [] if operation=='apps' else {'error':'disabled'}
+        with patch('soji_cli.cleanup.os.open',side_effect=deny_trash_open), \
+             patch('soji_cli.platform.native',side_effect=fake_native_ok):
+            res1=c1.apply(p1)
+        self.assertEqual(res1['completed'],0,res1)
+        mem=self.tool_results/'memory'/'keep.md'
+        self.assertTrue(mem.exists());self.assertEqual(mem.read_text(),'keep sys')
+        self.assertTrue(self.transcript.exists())
+        shutil.rmtree(mem.parent)
+        # 2. If original path was recreated before rollback, recover()/report() report actual trashedTo path.
+        self.age(self.home,OLD)
+        p2=self.plan('balanced',method='trash')
+        c2=Cleaner(self.state.parent/'state-sys-mem-conflict',context=False)
+        for item in list(self.trash.iterdir()):
+            if item.is_dir():shutil.rmtree(item)
+            else:item.unlink()
+        def fake_native_conflict(operation,*args,**kwargs):
+            if operation=='trash':
+                dest=self.trash/(Path(args[0]).name+'-conflict')
+                os.rename(args[0],dest)
+                if Path(args[0])==self.tool_results:
+                    m=dest/'memory'/'keep.md';m.parent.mkdir(parents=True,exist_ok=True);m.write_text('keep conflict')
+                    self.tool_results.mkdir(parents=True,exist_ok=True)
+                return {'trashedTo':str(dest)}
+            return [] if operation=='apps' else {'error':'disabled'}
+        with patch('soji_cli.cleanup.os.open',side_effect=deny_trash_open), \
+             patch('soji_cli.platform.native',side_effect=fake_native_conflict):
+            res2=c2.apply(p2)
+        self.assertEqual(res2['completed'],0,res2)
+        rec_items=c2.recover()
+        self.assertEqual(len(rec_items),1,rec_items)
+        kept=rec_items[0]['rollbackKept'][0]
+        self.assertIn('trashedTo',kept);self.assertNotIn('stagedPath',kept)
+        self.assertIn('Trash',rec_items[0]['status'])
+        rep=c2.report()[0]
+        self.assertIn(kept['trashedTo'],rep['recovery'])
 
 
 if __name__=='__main__':unittest.main()

@@ -302,10 +302,10 @@ class IndexRecovery(unittest.TestCase):
         nested=self.root/'one/two';nested.mkdir(parents=True);(nested/'file').write_text('data')
         self.run_scan()
         s=self.scanner()
-        with patch.object(Scanner,'collect_context',lambda _:None),patch.object(Scanner,'_build_findings',lambda _:None),patch('soji_cli.index.native',return_value={'eventID':101}),patch('soji_cli.index.events',return_value=[{'path':str(nested),'id':101,'flags':0}]),patch.object(s,'visit',wraps=s.visit) as visit:
+        with patch.object(Scanner,'collect_context',lambda _:None),patch.object(Scanner,'_build_findings',lambda _:None),patch('soji_cli.index.native',return_value={'eventID':101}),patch('soji_cli.index.events',return_value=[{'path':str(nested),'id':101,'flags':0}]),patch.object(s,'walk',wraps=s.walk) as walk:
             s.run()
         self.assertFalse(s.error,s.error)
-        self.assertEqual(visit.call_args_list[0].args,(str(nested),2,self.root.stat().st_dev))
+        self.assertEqual(walk.call_args_list[0].args[0],[(str(nested),2,self.root.stat().st_dev,True)])
     def test_yarn_bun_roots_and_no_shell_execution(self):
         (self.root/'.zshrc').write_text('export YARN_CACHE_FOLDER="$HOME/yarn"\nexport BUN_INSTALL_CACHE_DIR="$HOME/bun"\nexport UV_CACHE_DIR="$(touch /tmp/never-execute-soji)"\n')
         roots=cache_locations(self.root,{})

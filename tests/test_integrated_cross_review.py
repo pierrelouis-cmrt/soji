@@ -49,7 +49,7 @@ class CrossReview(FakeHome):
         p = write(self.home / '.claude/projects/old/session.jsonl', json.dumps({'cwd':str(self.home/'projects/missing')})+'\n', 30/24)
         s = self.scan()
         f = next(f for f in s.findings if f.path == str(p))
-        self.assertEqual(f.levels['balanced'],48)
+        self.assertEqual(f.levels['balanced'],1440)
         self.assertFalse(f.decide('balanced',time.time())[0])
         AIAnalyzer(self.home.parent/'state').apply(s,[{'path':str(p),'recommendation':'remove','levels':{'careful':1,'balanced':1,'aggressive':1}}])
         plan=create_plan(s,'balanced',paths={str(p)})
@@ -66,7 +66,7 @@ class AgentSidecar(CrossReview):
     def test_agent_sidecar_plan_is_conservatively_refused_fresh(self):
         p=write(self.home/'.claude/projects/old/orphan/subagents/agent.jsonl','{}\n',30/24)
         s=self.scan();f=next(f for f in s.findings if f.path==str(p))
-        self.assertEqual(f.levels['careful'],72)
+        self.assertNotIn('careful',f.levels);self.assertIn('careful',f.mode_holds)
         AIAnalyzer(self.home.parent/'state').apply(s,[{'path':str(p),'recommendation':'remove','levels':{'careful':1,'balanced':1,'aggressive':1}}])
         plan=create_plan(s,'careful',paths={str(p)})
         self.assertEqual(len(plan['items']),0)
@@ -76,7 +76,7 @@ class AgentSidecar(CrossReview):
         s=self.scan()
         AIAnalyzer(self.home.parent/'state').apply(s,[{'path':str(p),'recommendation':'remove','levels':{'careful':0,'balanced':0,'aggressive':0}}])
         f=next(f for f in s.findings if f.path==str(p))
-        for mode in ('careful','balanced'):
+        for mode in ('careful','balanced','aggressive'):
             self.assertFalse(f.decide(mode,time.time())[0])
 
 class PinParity(unittest.TestCase):

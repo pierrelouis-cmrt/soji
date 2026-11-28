@@ -132,70 +132,151 @@
  {
   "action": null,
   "aggressive": {
-   "decision": "Idle 0.5 d; eligible from aggressive",
-   "selected": true
+   "decision": "Session active or changed 0.5 d ago; never cleaned within 14 d",
+   "selected": false
   },
   "balanced": {
-   "decision": "Session changed 12.0 h ago; never cleaned within 24 h at balanced",
+   "decision": "Session active or changed 0.5 d ago; never cleaned within 14 d",
    "selected": false
   },
   "bytes": 131072,
   "careful": {
-   "decision": "Session changed 12.0 h ago; never cleaned within 24 h at careful",
+   "decision": "Sessions are never cleaned automatically at careful",
    "selected": false
   },
   "early": null,
   "group": "Agent and editor history",
   "hint": "claude-sessions",
   "holds": [],
-  "modeHolds": {},
+  "modeHolds": {
+   "careful": "Sessions are never cleaned automatically at careful"
+  },
   "path": "~/.claude/projects/-code-new-name/current.jsonl",
   "rank": null
  },
  {
   "action": null,
   "aggressive": {
-   "decision": "Idle 1.5 d; eligible from aggressive",
-   "selected": true
+   "decision": "Session active or changed 1.5 d ago; never cleaned within 14 d",
+   "selected": false
   },
   "balanced": {
-   "decision": "Session catalog requires 48 h at balanced; normal policy cannot be lowered by judgment",
+   "decision": "Session active or changed 1.5 d ago; never cleaned within 14 d",
    "selected": false
   },
   "bytes": 131072,
   "careful": {
-   "decision": "Session catalog requires 168 h at careful; normal policy cannot be lowered by judgment",
+   "decision": "Sessions are never cleaned automatically at careful",
    "selected": false
   },
   "early": null,
   "group": "Agent and editor history",
   "hint": "claude-sessions",
   "holds": [],
-  "modeHolds": {},
+  "modeHolds": {
+   "careful": "Sessions are never cleaned automatically at careful"
+  },
   "path": "~/.claude/projects/-code-old-name/renamed.jsonl",
   "rank": null
  },
  {
   "action": null,
   "aggressive": {
-   "decision": "Idle 2.0 d; eligible from balanced",
+   "decision": "Idle 90.0 d; eligible from balanced",
    "selected": true
   },
   "balanced": {
-   "decision": "Idle 2.0 d; eligible from balanced",
+   "decision": "Idle 90.0 d; eligible from balanced",
    "selected": true
   },
   "bytes": 131072,
   "careful": {
-   "decision": "Session catalog requires 168 h at careful; normal policy cannot be lowered by judgment",
+   "decision": "Sessions are never cleaned automatically at careful",
    "selected": false
   },
   "early": null,
   "group": "Agent and editor history",
   "hint": "claude-sessions",
   "holds": [],
-  "modeHolds": {},
+  "modeHolds": {
+   "careful": "Sessions are never cleaned automatically at careful"
+  },
+  "path": "~/.claude/projects/-code-old-web/ancient.jsonl",
+  "rank": null
+ },
+ {
+  "action": null,
+  "aggressive": {
+   "decision": "Session active or changed 2.0 d ago; never cleaned within 14 d",
+   "selected": false
+  },
+  "balanced": {
+   "decision": "Session active or changed 2.0 d ago; never cleaned within 14 d",
+   "selected": false
+  },
+  "bytes": 131072,
+  "careful": {
+   "decision": "Sessions are never cleaned automatically at careful",
+   "selected": false
+  },
+  "early": null,
+  "group": "Agent and editor history",
+  "hint": "claude-sessions",
+  "holds": [],
+  "modeHolds": {
+   "careful": "Sessions are never cleaned automatically at careful"
+  },
   "path": "~/.claude/projects/-code-py-agent/session.jsonl",
+  "rank": null
+ },
+ {
+  "action": null,
+  "aggressive": {
+   "decision": "Idle 90.0 d; eligible from balanced",
+   "selected": true
+  },
+  "balanced": {
+   "decision": "Idle 90.0 d; eligible from balanced",
+   "selected": true
+  },
+  "bytes": 131072,
+  "careful": {
+   "decision": "Sessions are never cleaned automatically at careful",
+   "selected": false
+  },
+  "early": null,
+  "group": "Agent and editor history",
+  "hint": "codex-sessions",
+  "holds": [],
+  "modeHolds": {
+   "careful": "Sessions are never cleaned automatically at careful"
+  },
+  "path": "~/.codex/archived_sessions/rollout-ancient.jsonl",
+  "rank": null
+ },
+ {
+  "action": null,
+  "aggressive": {
+   "decision": "Session active or changed 8.0 d ago; never cleaned within 14 d",
+   "selected": false
+  },
+  "balanced": {
+   "decision": "Session active or changed 8.0 d ago; never cleaned within 14 d",
+   "selected": false
+  },
+  "bytes": 131072,
+  "careful": {
+   "decision": "Sessions are never cleaned automatically at careful",
+   "selected": false
+  },
+  "early": null,
+  "group": "Agent and editor history",
+  "hint": "codex-sessions",
+  "holds": [],
+  "modeHolds": {
+   "careful": "Sessions are never cleaned automatically at careful"
+  },
+  "path": "~/.codex/sessions/2026/11/20/rollout-recent.jsonl",
   "rank": null
  },
  {

@@ -19,8 +19,9 @@ from .util import atomic_json,inside,command
 TRASH_NOTICE='Undo works only while the items are still in the Trash. Once the Trash is emptied (by you, or by macOS after 30 days), they cannot be restored.'
 # Legacy journal messages written before stable refusal codes were recorded.
 LIVE_USE_REASONS=('File open or process working in this folder','Owning application is running','Running: ',
-                  'A running program is installed here','Codex session has a writer lock',
+                  'A running program is installed here','Codex session has a writer lock','Codex writer locks unreadable',
                   'Coding agent or editor used this project recently','Codex is running and this session changed recently',
+                  'Claude Code is running and this session changed recently',
                   'Contents changed since analysis','identity changed','Identity changed','Target or parent changed',
                   'Session members changed','Target changed before operation')
 LIVE_USE_HOLD=86400
@@ -87,7 +88,10 @@ ROLLBACK_KEPT=('conflict','refused','unavailable','failed')
 def recoverability(entry):
     """Whether a journal entry (or member) can still be undone."""
     status=entry.get('status');method=entry.get('method')
-    if entry.get('rollback') in ROLLBACK_KEPT:return 'staged copy kept for manual review: '+str(entry.get('stagedPath'))
+    if entry.get('rollback') in ROLLBACK_KEPT:
+        if entry.get('stagedPath'):return 'staged copy kept for manual review: '+str(entry.get('stagedPath'))
+        if entry.get('trashedTo'):return 'trashed copy kept for manual review: '+str(entry.get('trashedTo'))
+        return 'rollback copy kept for manual review'
     if entry.get('rollback')=='restored-other-identity':return 'not removed (rollback restored a different object to the original path)'
     if status=='restored':return 'restored'
     if status not in ('done','partial'):return None
@@ -167,7 +171,7 @@ def session_members(item):
     allowed={path}|{path[:-len('.jsonl')]+'/'+name for name in SESSION_SIDECARS}
     seen=[m.get('path') for m in members]
     if seen[0]!=path or len(seen)!=len(set(seen)) or not set(seen)<=allowed:raise ValueError('Compound session members are not the transcript and its sidecars')
-    if any(Path(p).name.casefold() in ('memory','memories') or '/memory/' in p or '/memories/' in p for p in seen):raise ValueError('Memory folders are never session members')
+    if any(part.casefold() in ('memory','memories') for p in seen for part in Path(p).parts):raise ValueError('Memory folders are never session members')
     return members
 
 
@@ -181,18 +185,80 @@ def parent_fd(path):
     except BaseException:os.close(fd);raise
 
 
-def remove_at(fd,name,expected=None,device=None):
+def _target_identity(fd,name):
+    st=os.stat(name,dir_fd=fd,follow_symlinks=False)
+    parent=os.fstat(fd)
+    return st,{'device':st.st_dev,'inode':st.st_ino,'type':stat.S_IFMT(st.st_mode),
+               'parentDevice':parent.st_dev,'parentInode':parent.st_ino,
+               'mtimeNs':st.st_mtime_ns,'ctimeNs':st.st_ctime_ns}
+
+
+def _assert_no_memory_in_open_dir(root_fd,max_entries=100000):
+    """Verify an open Claude sidecar directory is flat (no nested dirs, no memory) and unchanged during scan.
+
+    Holding sidecars with any nested directory eliminates multi-directory TOCTOU
+    races: when a sidecar contains only non-directory entries, any concurrent
+    creation of a `memory/` folder or subdirectory mutates `root_fd` directly
+    and is caught atomically by `fstat(root_fd)`.
+    """
+    before=os.fstat(root_fd)
+    before_key=(before.st_dev,before.st_ino,before.st_mtime_ns,before.st_ctime_ns)
+    try:
+        with os.scandir(root_fd) as it:
+            names=[e.name for e in it]
+    except OSError as exc:
+        raise SafetyRefusal('Session sidecar memory check incomplete; cleanup blocked','members-changed') from exc
+    if len(names)>max_entries:
+        raise SafetyRefusal('Session sidecar memory check incomplete; cleanup blocked','members-changed')
+    for child_name in names:
+        if child_name.casefold() in ('memory','memories'):
+            raise SafetyRefusal('Contains agent memory; never cleaned automatically','members-changed')
+        try:st=os.stat(child_name,dir_fd=root_fd,follow_symlinks=False)
+        except OSError as exc:
+            raise SafetyRefusal('Session sidecar memory check incomplete; cleanup blocked','members-changed') from exc
+        if stat.S_ISDIR(st.st_mode):
+            raise SafetyRefusal('Session sidecar contains nested directory; never cleaned automatically','members-changed')
+    after=os.fstat(root_fd)
+    if (after.st_dev,after.st_ino,after.st_mtime_ns,after.st_ctime_ns)!=before_key:
+        raise SafetyRefusal('Session sidecar changed during memory check','members-changed')
+
+
+def assert_no_memory_descendants(fd,name,max_entries=100000):
+    """Descriptor-relative check that a session sidecar contains no memory/memories entry and did not mutate during scan."""
+    if name.casefold() in ('memory','memories'):
+        raise SafetyRefusal('Contains agent memory; never cleaned automatically','members-changed')
+    try:st=os.stat(name,dir_fd=fd,follow_symlinks=False)
+    except OSError as exc:raise SafetyRefusal('Session sidecar memory check incomplete; cleanup blocked','members-changed') from exc
+    if not stat.S_ISDIR(st.st_mode):return
+    try:child_fd=os.open(name,os.O_RDONLY|os.O_DIRECTORY|getattr(os,'O_NOFOLLOW',0),dir_fd=fd)
+    except OSError as exc:raise SafetyRefusal('Session sidecar memory check incomplete; cleanup blocked','members-changed') from exc
+    try:
+        actual=os.fstat(child_fd)
+        if (actual.st_dev,actual.st_ino)!=(st.st_dev,st.st_ino):
+            raise SafetyRefusal('Session sidecar changed during memory check','members-changed')
+        _assert_no_memory_in_open_dir(child_fd,max_entries=max_entries)
+        post=os.stat(name,dir_fd=fd,follow_symlinks=False)
+        if (post.st_dev,post.st_ino,post.st_mtime_ns,post.st_ctime_ns)!=(actual.st_dev,actual.st_ino,actual.st_mtime_ns,actual.st_ctime_ns):
+            raise SafetyRefusal('Session sidecar changed during memory check','members-changed')
+    finally:os.close(child_fd)
+
+
+def remove_at(fd,name,expected=None,device=None,reject_memory=False,_depth=0):
     """Descriptor-relative recursive removal; symlinks are unlinked, never followed."""
+    if reject_memory and name.casefold() in ('memory','memories'):
+        raise SafetyRefusal('Contains agent memory; never cleaned automatically','members-changed')
     s=os.stat(name,dir_fd=fd,follow_symlinks=False)
     if expected and (s.st_dev,s.st_ino)!=expected:raise SafetyRefusal('Removal identity changed','identity-changed')
     if device is None:device=s.st_dev
     if s.st_dev!=device:raise ValueError('Removal crosses a mount boundary')
     if stat.S_ISDIR(s.st_mode):
+        if reject_memory and _depth>0:
+            raise SafetyRefusal('Session sidecar contains nested directory; never cleaned automatically','members-changed')
         child=os.open(name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
         try:
             actual=os.fstat(child)
             if (actual.st_dev,actual.st_ino)!=(s.st_dev,s.st_ino):raise ValueError('Directory changed while opening')
-            for entry in os.listdir(child):remove_at(child,entry,device=device)
+            for entry in os.listdir(child):remove_at(child,entry,device=device,reject_memory=reject_memory,_depth=_depth+1)
         finally:os.close(child)
         after=os.stat(name,dir_fd=fd,follow_symlinks=False)
         if (after.st_dev,after.st_ino)!=(s.st_dev,s.st_ino):raise ValueError('Directory name changed before removal')
@@ -380,19 +446,88 @@ class Cleaner:
                 'partial':sum(e['status']=='partial' for e in entries),
                 'failed':sum(e['status']!='done' for e in entries),
                 'journalError':next((e['journalError'] for e in entries if e.get('journalError')),None)}
-    def system_trash(self,rec,entry,fd,name,original):
+    def _pre_move_session_guard(self,rec,entry,plan,fd,name,original):
+        """Final reviewed-identity and live session checks executed after checkpointing, immediately before mutation."""
+        current_st,current_id=_target_identity(fd,name)
+        if current_id!=rec['identity']:
+            raise SafetyRefusal('Target or parent changed before operation','identity-changed')
+        if entry.get('rule')=='codex-sessions':
+            from .catalogs import verify_codex_live_before_move
+            catalog=self._batch.get('catalog') if self._batch is not None else None
+            verify_codex_live_before_move(rec['path'],plan['home'],plan['mode'],catalog=catalog,target_identity=(original.st_dev,original.st_ino))
+        elif entry.get('rule')=='claude-sessions' and stat.S_ISDIR(current_st.st_mode):
+            assert_no_memory_descendants(fd,name)
+        _,final_id=_target_identity(fd,name)
+        if final_id!=rec['identity']:
+            raise SafetyRefusal('Target or parent changed before operation','identity-changed')
+
+    def _rollback_trashed(self,tfd,dest,fd,name,rec,entry,original,exc,*,other_identity=False):
+        """Restore a just-trashed object back to (fd, name) exclusively; return True if it remains in Trash."""
+        from .platform import rename_exclusive,ExclusiveRenameUnavailable
+        trashed_path=rec.get('trashedTo')
+        try:
+            rename_exclusive(tfd,dest,fd,name)
+            rec.pop('trashedTo',None);rec.pop('trashApi',None)
+            if other_identity:
+                rec['rollback']='restored-other-identity'
+                rec['error']=f'{exc}; rollback restored a different object than the reviewed one to {rec["path"]}; nothing was removed'
+                self._journal_best_effort(entry)
+            else:rec['rollback']='restored'
+            return False
+        except FileExistsError:
+            rec['rollback']='conflict';reason='original path was recreated meanwhile; trashed copy kept'
+        except ExclusiveRenameUnavailable as x:
+            rec['rollback']='unavailable';reason=f'no atomic no-replace rename ({x.strerror}); trashed copy kept'
+        except OSError as x:
+            if x.errno==errno.ENOTEMPTY:rec['rollback']='conflict';reason='original path was recreated meanwhile; trashed copy kept'
+            else:rec['rollback']='failed';reason=f'rollback failed ({x.strerror or x}); trashed copy kept'
+        try:
+            if trashed_path:rec['trashedIdentity']=file_identity(trashed_path)
+        except OSError:pass
+        rec['phase']='rollback-'+rec['rollback']
+        if other_identity:reason+=' (the trashed object is not the reviewed one; it may be new user data)'
+        rec['error']=f'{exc}; rollback {rec["rollback"]}: {reason}; trashed item at {trashed_path}'
+        self._journal_best_effort(entry)
+        return True
+
+    def system_trash(self,rec,entry,plan,fd,name,original):
         """FileManager.trashItem via the native helper, bound to the verified identity."""
         from .platform import native
         rec['trashApi']='FileManager.trashItem';self.checkpoint(entry)
-        again=os.stat(name,dir_fd=fd,follow_symlinks=False)
-        if (again.st_dev,again.st_ino)!=(original.st_dev,original.st_ino):raise SafetyRefusal('Target changed before operation','identity-changed')
+        try:
+            self._pre_move_session_guard(rec,entry,plan,fd,name,original)
+        except BaseException:
+            rec.pop('trashApi',None);raise
         result=native('trash',rec['path'])
         if not isinstance(result,dict) or not result.get('trashedTo'):
             raise ValueError('System Trash failed: '+str(result.get('error') if isinstance(result,dict) else result))
         rec['trashedTo']=result['trashedTo'];self.checkpoint(entry)
         trashed=file_identity(rec['trashedTo'])
-        if (trashed['device'],trashed['inode'])!=(original.st_dev,original.st_ino):
-            raise ValueError('Trashed item identity differs; inspect '+rec['trashedTo'])
+        trashed_st=os.lstat(rec['trashedTo'])
+        other_identity=(trashed['device'],trashed['inode'])!=(original.st_dev,original.st_ino)
+        try:
+            if other_identity:
+                raise SafetyRefusal('Trashed item identity differs; inspect '+rec['trashedTo'],'identity-changed')
+            if trashed['mtimeNs']!=original.st_mtime_ns or trashed['type']!=stat.S_IFMT(original.st_mode) or (stat.S_ISREG(original.st_mode) and trashed_st.st_size!=original.st_size):
+                raise SafetyRefusal('Target changed during Trash move','identity-changed')
+            if entry.get('rule')=='claude-sessions' and stat.S_ISDIR(original.st_mode):
+                try:moved_fd=os.open(rec['trashedTo'],os.O_RDONLY|os.O_DIRECTORY|getattr(os,'O_NOFOLLOW',0))
+                except OSError as exc:raise SafetyRefusal('Session sidecar memory check incomplete; cleanup blocked','members-changed') from exc
+                try:
+                    mst=os.fstat(moved_fd)
+                    if (mst.st_dev,mst.st_ino)!=(original.st_dev,original.st_ino):
+                        raise SafetyRefusal('Trashed session sidecar identity changed','identity-changed')
+                    _assert_no_memory_in_open_dir(moved_fd)
+                finally:os.close(moved_fd)
+        except SafetyRefusal as exc:
+            source=rec['trashedTo'];tfd=None
+            try:tfd=parent_fd(source);sname=Path(source).name
+            except PermissionError:tfd=None;sname=source
+            try:still_moved=self._rollback_trashed(-2 if tfd is None else tfd,sname,fd,name,rec,entry,original,exc,other_identity=other_identity)
+            finally:
+                if tfd is not None:os.close(tfd)
+            if not still_moved:rec.pop('trashedTo',None)
+            raise
         rec['trashedIdentity']=trashed;rec['method']='trash';rec['status']='done'
         return True
     def move(self,rec,tag,entry,plan,want_permanent):
@@ -404,22 +539,46 @@ class Cleaner:
         staged=None;fd=None;removal_started=False;moved=False
         try:
             fd=parent_fd(rec['path']);name=Path(rec['path']).name
-            original=os.stat(name,dir_fd=fd,follow_symlinks=False)
-            parent=os.fstat(fd);expected=rec['identity']
-            current={'device':original.st_dev,'inode':original.st_ino,'type':stat.S_IFMT(original.st_mode),'parentDevice':parent.st_dev,'parentInode':parent.st_ino,'mtimeNs':original.st_mtime_ns,'ctimeNs':original.st_ctime_ns}
+            original,current=_target_identity(fd,name)
+            expected=rec['identity']
             if current!=expected:raise SafetyRefusal('Target or parent changed before operation','identity-changed')
             if want_permanent:
                 from .platform import rename_exclusive
                 staging=STAGED_PREFIX+tag;rec['stagedName']=staging;self.checkpoint(entry)
                 # Exclusive: never replaces an existing name; unavailable means nothing moved.
-                try:rename_exclusive(fd,name,fd,staging)
+                try:
+                    self._pre_move_session_guard(rec,entry,plan,fd,name,original)
+                    rename_exclusive(fd,name,fd,staging)
                 except BaseException:rec.pop('stagedName',None);raise
                 staged=staging
                 staged_stat=os.stat(staged,dir_fd=fd,follow_symlinks=False)
-                if staged_stat.st_ino!=original.st_ino:raise ValueError('Staged identity mismatch')
+                if staged_stat.st_ino!=original.st_ino or staged_stat.st_dev!=original.st_dev or stat.S_IFMT(staged_stat.st_mode)!=stat.S_IFMT(original.st_mode):
+                    raise ValueError('Staged identity mismatch')
+                if staged_stat.st_mtime_ns!=original.st_mtime_ns or (stat.S_ISREG(original.st_mode) and staged_stat.st_size!=original.st_size):
+                    raise SafetyRefusal('Target changed during staging','identity-changed')
+                if entry.get('rule')=='claude-sessions' and stat.S_ISDIR(staged_stat.st_mode):
+                    assert_no_memory_descendants(fd,staged)
                 rec.update(phase='removing',stagedPath=str(Path(rec['path']).parent/staged))
-                self.checkpoint(entry);removal_started=True
-                remove_at(fd,staged,(original.st_dev,original.st_ino));staged=None;rec['method']='permanent';rec['status']='done'
+                self.checkpoint(entry)
+                def check_staged():
+                    cur=os.stat(staged,dir_fd=fd,follow_symlinks=False)
+                    if (cur.st_dev,cur.st_ino,stat.S_IFMT(cur.st_mode),cur.st_mtime_ns,cur.st_ctime_ns)!=(staged_stat.st_dev,staged_stat.st_ino,stat.S_IFMT(staged_stat.st_mode),staged_stat.st_mtime_ns,staged_stat.st_ctime_ns) or (stat.S_ISREG(original.st_mode) and cur.st_size!=original.st_size):
+                        raise SafetyRefusal('Staged target changed before removal','identity-changed')
+                    return cur
+                post_cp=check_staged()
+                if entry.get('rule')=='codex-sessions':
+                    from .catalogs import verify_codex_live_before_move
+                    catalog=self._batch.get('catalog') if self._batch is not None else None
+                    verify_codex_live_before_move(rec['path'],plan['home'],plan['mode'],catalog=catalog,target_identity=(original.st_dev,original.st_ino))
+                elif entry.get('rule')=='claude-sessions' and stat.S_ISDIR(post_cp.st_mode):
+                    assert_no_memory_descendants(fd,staged)
+                check_staged()
+                removal_started=True
+                if entry.get('rule')=='claude-sessions':
+                    remove_at(fd,staged,(original.st_dev,original.st_ino),reject_memory=True)
+                else:
+                    remove_at(fd,staged,(original.st_dev,original.st_ino))
+                staged=None;rec['method']='permanent';rec['status']='done'
             else:
                 trash=Path(self.trash_directory or Path(plan['home'])/'.Trash')
                 trash.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -429,19 +588,33 @@ class Cleaner:
                     # macOS privacy protection denies opening ~/.Trash without Full
                     # Disk Access; the system Trash API is still permitted.
                     if self.trash_directory:raise
-                    try:self.system_trash(rec,entry,fd,name,original)
+                    try:self.system_trash(rec,entry,plan,fd,name,original)
                     except Exception:
                         moved=bool(rec.get('trashedTo'));raise
                     return True
                 try:
                     if os.fstat(tfd).st_dev!=original.st_dev:raise ValueError('Cross-volume Trash move needs native-volume support; no copy/delete fallback')
                     dest=name+'.soji-'+tag;rec['trashedTo']=str(trash/dest);self.checkpoint(entry)
+                    try:self._pre_move_session_guard(rec,entry,plan,fd,name,original)
+                    except BaseException:rec.pop('trashedTo',None);raise
                     os.rename(name,dest,src_dir_fd=fd,dst_dir_fd=tfd);moved=True
+                    other_identity=False
+                    try:
+                        trashed_st=os.stat(dest,dir_fd=tfd,follow_symlinks=False)
+                        other_identity=(trashed_st.st_dev,trashed_st.st_ino)!=(original.st_dev,original.st_ino)
+                        if other_identity or stat.S_IFMT(trashed_st.st_mode)!=stat.S_IFMT(original.st_mode) or trashed_st.st_mtime_ns!=original.st_mtime_ns or (stat.S_ISREG(original.st_mode) and trashed_st.st_size!=original.st_size):
+                            raise SafetyRefusal('Target changed during Trash move','identity-changed')
+                        if entry.get('rule')=='claude-sessions' and stat.S_ISDIR(trashed_st.st_mode):
+                            assert_no_memory_descendants(tfd,dest)
+                    except SafetyRefusal as exc:
+                        moved=self._rollback_trashed(tfd,dest,fd,name,rec,entry,original,exc,other_identity=other_identity)
+                        raise
                     rec['trashedIdentity']=file_identity(trash/dest);rec['method']='trash';rec['status']='done'
                 finally:os.close(tfd)
             return True
         except Exception as e:
-            rec['status']='prepared' if moved else 'failed';rec['error']=str(e)
+            rec['status']='prepared' if moved else 'failed'
+            if not rec.get('error'):rec['error']=str(e)
             code=refusal_code(e)
             rec['refusalCode']=code
             if code:rec['refusalCode']=code;entry['refusalCode']=code
@@ -548,10 +721,17 @@ class Cleaner:
         for e in self.entries():
             kept=[r for r in [e,*e.get('members',[])] if r.get('rollback') in ROLLBACK_KEPT]
             if kept:
-                # Report only: a staged object kept by a refused rollback is never
-                # renamed back or removed here; a person must compare both copies.
-                results.append({'id':e['id'],'rollbackKept':[{'path':r['path'],'stagedPath':r.get('stagedPath'),'rollback':r['rollback']} for r in kept],
-                                'status':'Rollback did not restore the staged object; it was kept beside the original path for manual review'})
+                # Report only: a staged or trashed object kept by a refused rollback
+                # is never renamed back or removed here; a person must compare both copies.
+                has_staged=any(r.get('stagedPath') for r in kept)
+                results.append({'id':e['id'],
+                                'rollbackKept':[{'path':r['path'],
+                                                 **({'stagedPath':r['stagedPath']} if r.get('stagedPath') else {}),
+                                                 **({'trashedTo':r['trashedTo']} if r.get('trashedTo') else {}),
+                                                 'rollback':r['rollback']} for r in kept],
+                                'status':('Rollback did not restore the staged object; it was kept beside the original path for manual review'
+                                          if has_staged else
+                                          'Rollback did not restore the trashed object; it was kept in Trash for manual review')})
                 continue
             if e.get('partialDeletionPossible'):
                 results.append({'id':e['id'],'partialDeletionPossible':True,'stagedPath':e.get('stagedPath'),'status':'Permanent removal interrupted; remaining staged data is not an intact undo copy'})

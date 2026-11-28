@@ -2,7 +2,7 @@
 from __future__ import annotations
 import dataclasses
 import sys
-from .levels import normalize_mode,SESSION_FLOOR_SECONDS
+from .levels import normalize_mode,SESSION_FLOOR_HOURS,SESSION_FLOOR_SECONDS
 from .policy import PolicyResult
 from .safety import staged_ancestor
 
@@ -106,16 +106,25 @@ class Finding:
         if self.recommendation in ('keep','review'):return False,'Agent recommends '+self.recommendation
         if (self.list_only or self.tier in ('never','userData')) and not self.managed:
             return False, 'Listed for review; never automatically selected'
-        from .levels import effective_minimum,judged_minimum,judgment_level,selected_at
-        stamp=max(self.newest,self.date_added or self.newest)
-        idle=(now-max(stamp,self.last_activity or stamp))/3600
+        from .levels import _finite,effective_minimum,judged_minimum,judgment_level,selected_at
+        if not _finite(now) or not _finite(self.newest) or not _finite(self.recent_activity_hours):
+            return False,'Timestamp or recency configuration is invalid'
+        if self.date_added is not None and not _finite(self.date_added):
+            return False,'Date-added timestamp is invalid'
+        if self.last_activity is not None and not _finite(self.last_activity):
+            return False,'Activity timestamp is invalid'
+        stamp=max(self.newest,self.date_added) if self.date_added is not None else self.newest
+        latest=max(stamp,self.last_activity) if self.last_activity is not None else stamp
+        idle=(now-latest)/3600
         floor=max(300,self.recent_activity_hours*3600)
         if now-stamp<floor:return False,'Changed within the recent-activity window'
-        # Sessions: a hard floor no downgrade or judgement can lower.
-        if self.hint_id in SESSION_HINTS and mode in ('careful','balanced') and now-self.newest<SESSION_FLOOR_SECONDS:
-            return False,f'Session changed {(now-self.newest)/3600:.1f} h ago; never cleaned within 24 h at {mode}'
-        minimum=self.catalog_min_hours.get(mode,0)
-        if idle<minimum:return False,f'Session catalog requires {minimum:g} h at {mode}; normal policy cannot be lowered by judgment'
+        # Sessions: a hard floor no downgrade or judgement can lower, in any mode.
+        if self.hint_id in SESSION_HINTS and not (idle*3600>=SESSION_FLOOR_SECONDS):
+            return False,f'Session active or changed {idle/24:.1f} d ago; never cleaned within {SESSION_FLOOR_HOURS // 24} d'
+        if mode in self.catalog_min_hours:
+            minimum=self.catalog_min_hours[mode]
+            if minimum is None:return False,f'Session catalog never selects sessions at {mode}; normal policy cannot be lowered by judgment'
+            if not (idle>=minimum):return False,f'Session catalog requires {minimum:g} h at {mode}; normal policy cannot be lowered by judgment'
         if self.levels is None and self.rule_level is None:
             if self.default_holds:return False,'; '.join(self.default_holds)
             minimum=self.rule_min_hours.get(mode,self.special_min_hours)

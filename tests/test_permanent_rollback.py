@@ -145,13 +145,14 @@ class PermanentRollbackTests(unittest.TestCase):
         self.assertNotIn('rollback',e);self.assertEqual(self.leftovers(),[])
 
     def test_object_swapped_in_before_staging_is_put_back(self):
-        # D-2: an app's atomic save between the identity check and staging.
-        target=self.home/'cache'/'blob';target.write_text('old');plan=self.plan(target);real=self.cleaner.append
-        def append(e):
-            if e.get('stagedName') and not e.get('phase'):
-                tmp=self.home/'cache'/'tmp';tmp.write_text('NEW APP DATA');os.rename(tmp,target)
-            real(e)
-        with patch.object(self.cleaner,'append',side_effect=append),patch.object(self.cleaner,'fresh',return_value=None),\
+        # D-2: an app's atomic save between the final identity check and staging.
+        target=self.home/'cache'/'blob';target.write_text('old');plan=self.plan(target);real=platform.rename_exclusive;swapped=False
+        def rename_after_swap(sfd,sname,dfd,dname):
+            nonlocal swapped
+            if not swapped and sname=='blob':
+                tmp=self.home/'cache'/'tmp';tmp.write_text('NEW APP DATA');os.rename(tmp,target);swapped=True
+            return real(sfd,sname,dfd,dname)
+        with patch('soji_cli.platform.rename_exclusive',side_effect=rename_after_swap),patch.object(self.cleaner,'fresh',return_value=None),\
              patch('soji_cli.cleanup.remove_at',side_effect=AssertionError('removal must not start')):
             e=self.cleaner.apply(plan,permanent=True)['entries'][0]
         self.assertEqual(e['status'],'failed');self.assertEqual(e['rollback'],'restored-other-identity')

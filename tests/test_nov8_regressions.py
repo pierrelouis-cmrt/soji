@@ -367,13 +367,13 @@ class RenamedProjectSessionTests(FakeHome):
         s = self.scan()
         rows = self.rows(s)
         old = rows[str(self.gone_30h)]
-        self.assertEqual(old.levels['reason'], 'Claude session/sidecar idle policy')
-        self.assertFalse(old.decide('balanced', s.now)[0])
+        self.assertIn('Claude session idle policy', old.levels['reason'])
+        for mode in MODES:
+            self.assertFalse(old.decide(mode, s.now)[0], mode)
         young = rows[str(self.gone_20h)]
-        for mode in ('careful', 'balanced'):
+        for mode in MODES:
             ok, why = young.decide(mode, s.now)
             self.assertFalse(ok, mode)
-        self.assertTrue(young.decide('aggressive', s.now)[0])
 
     def test_missing_non_git_and_moved_project_stays_uncertain_for_all_modes(self):
         self.build()
@@ -381,23 +381,25 @@ class RenamedProjectSessionTests(FakeHome):
         for p in (self.renamed_20h, self.renamed_30h, self.worktree_3h, self.worktree_30h, self.moved_30h):
             f = rows[str(p)]
             self.assertNotEqual(f.levels['reason'], 'Session project is gone; one level earlier', p)
-            for mode in ('careful', 'balanced'):
+            for mode in MODES:
                 self.assertFalse(f.decide(mode, s.now)[0], (p, mode))
         # Compound sidecar carries the parent transcript's conservative levels.
         composite = rows[str(self.renamed_30h)]
         self.assertTrue(any(m['role'] == 'subagents' for m in composite.members))
-        self.assertFalse(composite.decide('balanced', s.now)[0])
-        self.assertTrue(composite.decide('aggressive', s.now)[0])
+        for mode in MODES:
+            self.assertFalse(composite.decide(mode, s.now)[0], mode)
 
     def test_session_floor_survives_any_levels(self):
         self.build()
         s = self.scan()
         f = self.rows(s)[str(self.worktree_3h)]
+        f.mode_holds.clear()
+        f.catalog_min_hours.clear()
         f.levels = {'careful': 0, 'balanced': 0, 'aggressive': 0, 'reason': 'test override'}
-        for mode in ('careful', 'balanced'):
+        for mode in MODES:
             ok, why = f.decide(mode, s.now)
-            self.assertFalse(ok)
-            self.assertIn('never cleaned within 24 h', why)
+            self.assertFalse(ok, mode)
+            self.assertIn('never cleaned within 14 d', why)
 
 
 class JournalTests(FakeHome):

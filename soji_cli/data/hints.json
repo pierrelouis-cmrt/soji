@@ -3865,7 +3865,7 @@
     "tier": "userData",
     "comesBack": "gone",
     "reviewOnly": true,
-    "ruleSummary": "Sōji judges each session by idle time: the whole session 7 days (Careful), 2 days (Balanced), 3 hours (Aggressive); its subagents and tool output 3 days, 1 day, 3 hours; a level earlier once its folder is gone; never memory or a running session"
+    "ruleSummary": "Sōji judges each session by idle time: never at Careful, 60 days (Balanced), 30 days (Aggressive); never memory, active or recent sessions"
   },
   {
     "id": "claude-worktrees",
@@ -3874,7 +3874,7 @@
     "patterns": ["**/.claude/worktrees/*"],
     "tier": "costly",
     "comesBack": "downloads",
-    "ruleSummary": "clean and merged into the default branch, not locked, idle 3 days; removed with git worktree remove",
+    "ruleSummary": "disabled: agent worktree cleanup is turned off to protect unique ignored files and concurrent writes",
     "rule": {"minIdleDays": 3, "sameIdleAtEveryLevel": true}
   },
   {
@@ -4105,7 +4105,7 @@
     "tier": "userData",
     "comesBack": "gone",
     "reviewOnly": true,
-    "ruleSummary": "Sōji judges each rollout file: idle 14 days (Balanced) or 7 days (Aggressive); never while Codex writes it"
+    "ruleSummary": "Sōji judges each rollout file by idle time: never at Careful, 60 days (Balanced), 30 days (Aggressive); never while Codex writes it or while recent"
   },
   {
     "id": "codex-logs-cache",
@@ -4122,7 +4122,7 @@
     "patterns": ["~/.codex/worktrees/*"],
     "tier": "costly",
     "comesBack": "downloads",
-    "ruleSummary": "clean and merged into the default branch, not locked, idle 3 days; removed with git worktree remove",
+    "ruleSummary": "disabled: agent worktree cleanup is turned off to protect unique ignored files and concurrent writes",
     "rule": {"minIdleDays": 3, "sameIdleAtEveryLevel": true}
   },
   {
@@ -4132,7 +4132,7 @@
     "patterns": ["~/.cursor/worktrees/*"],
     "tier": "costly",
     "comesBack": "downloads",
-    "ruleSummary": "clean and merged into the default branch, not locked, idle 3 days; removed with git worktree remove",
+    "ruleSummary": "disabled: agent worktree cleanup is turned off to protect unique ignored files and concurrent writes",
     "rule": {"minIdleDays": 3, "sameIdleAtEveryLevel": true}
   },
   {
@@ -4183,7 +4183,7 @@
     "patterns": ["~/.t3/worktrees/*/*"],
     "tier": "costly",
     "comesBack": "downloads",
-    "ruleSummary": "clean and merged into the default branch, not locked, idle 3 days; removed with git worktree remove",
+    "ruleSummary": "disabled: agent worktree cleanup is turned off to protect unique ignored files and concurrent writes",
     "rule": {"minIdleDays": 3, "sameIdleAtEveryLevel": true}
   },
   {

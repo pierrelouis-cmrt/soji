@@ -141,8 +141,15 @@ class SessionJudgments(FakeHome):
         return p
 
     def test_normal_minima_survive_judgment_replay_and_forged_old_plans(self):
-        for compound,sidecar,hours,mode in [(False,False,30,'balanced'),(True,False,30,'balanced'),(False,True,30,'careful')]:
-            with self.subTest(compound=compound,sidecar=sidecar):
+        cases=[
+            (False,False,10*24,'aggressive',False),
+            (True,False,20*24,'aggressive',False),
+            (False,False,45*24,'balanced',True),
+            (True,False,45*24,'balanced',True),
+            (False,True,90*24,'careful',True),
+        ]
+        for compound,sidecar,hours,mode,can_plan_aggressive in cases:
+            with self.subTest(compound=compound,sidecar=sidecar,hours=hours,mode=mode):
                 # Each subcase gets its own home and separate fixture Trash.
                 case=FakeHome();case.setUp();self.addCleanup(case.doCleanups)
                 original_home=self.home;self.home=case.home
@@ -155,6 +162,9 @@ class SessionJudgments(FakeHome):
                 f=next(f for f in scan.findings if f.path==str(p))
                 self.assertEqual(f.members,members)
                 self.assertFalse(f.decide(mode,scan.now)[0]);self.assertEqual(create_plan(scan,mode,paths={str(p)})['items'],[])
+                if not can_plan_aggressive:
+                    self.assertEqual(create_plan(scan,'aggressive',paths={str(p)})['items'],[])
+                    continue
                 # Historical plan with permissive agent levels, revalidated from live facts.
                 plan=create_plan(scan,'aggressive',paths={str(p)});self.assertEqual(len(plan['items']),1)
                 plan['mode']=mode;plan.pop('digest');plan['digest']=digest(plan)
@@ -166,10 +176,12 @@ class SessionJudgments(FakeHome):
                 for member in members:self.assertTrue(Path(member['path']).exists())
 
     def test_older_compound_session_judgment_remains_usable(self):
-        p=self.build(240,compound=True);scan=self.scan();f=next(f for f in scan.findings if f.path==str(p));members=list(f.members)
+        p=self.build(90*24,compound=True);scan=self.scan();f=next(f for f in scan.findings if f.path==str(p));members=list(f.members)
         AIAnalyzer(self.home.parent/'state').apply(scan,[{'path':str(p),'recommendation':'remove','levels':{'careful':1,'balanced':1,'aggressive':1}}])
         f=next(f for f in scan.findings if f.path==str(p));self.assertEqual(f.members,members)
-        plan=create_plan(scan,'careful',paths={str(p)});self.assertEqual(len(plan['items']),1);self.assertEqual(len(plan['items'][0]['members']),3)
+        # Careful never auto-selects sessions even with an agent judgment.
+        self.assertEqual(create_plan(scan,'careful',paths={str(p)})['items'],[])
+        plan=create_plan(scan,'balanced',paths={str(p)});self.assertEqual(len(plan['items']),1);self.assertEqual(len(plan['items'][0]['members']),3)
         with hermetic(str(self.home)):
             cleaner=Cleaner(self.home.parent/'state',trash_directory=self.home.parent/'trash')
             self.assertEqual(cleaner.fresh(plan['items'][0],plan),plan['items'][0]['identity'])

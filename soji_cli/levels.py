@@ -11,8 +11,8 @@ from collections.abc import Mapping
 LEVELS = ("careful", "balanced", "aggressive")
 MODES = LEVELS
 ALIASES = {"safe": "careful", "strict": "aggressive", "smart": "balanced"}
-# A session changed within this window is never taken at Careful or Balanced.
-SESSION_FLOOR_HOURS = 24
+# A session active or changed within this window is never taken in any mode.
+SESSION_FLOOR_HOURS = 14 * 24
 SESSION_FLOOR_SECONDS = SESSION_FLOOR_HOURS * 3600
 
 

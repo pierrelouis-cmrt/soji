@@ -11,7 +11,7 @@ from corpus import hermetic  # noqa: E402
 from soji_cli.cleanup import Cleaner, create_plan  # noqa: E402
 from soji_cli.engine import Scanner  # noqa: E402
 
-OLD = time.time() - 30 * 86400
+OLD = time.time() - 90 * 86400
 
 
 class CatalogRevalidation(unittest.TestCase):

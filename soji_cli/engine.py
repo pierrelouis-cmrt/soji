@@ -250,7 +250,7 @@ class Scanner:
         self.pin_roots=list(pin_roots) if pin_roots else None;self.live_pins=live_pins
         self.tick_trash=tick_trash;self.walk_backend=walk_backend
         # Codex writer-lock names; None means discover them when rows are built.
-        self.writer_ids=None
+        self.writer_ids=None;self.writer_ids_error=None;self.writer_ids_base=None;self.fresh_codex_db=None
         self.home=os.path.realpath(home or str(Path.home()))
         cleaned=sorted(set(os.path.realpath(os.path.expanduser(p)) for p in roots))
         self.roots=[p for p in cleaned if not any(p != q and within(p,q) for q in cleaned)]
@@ -293,7 +293,10 @@ class Scanner:
         if self._private_home[0]!=self.home:self._private_home=(self.home,[os.path.join(self.home,r) for r in PRIVATE_HOME])
         if any(within(path,r) for r in self._private_home[1]):return 'Private or cloud data; contents not scanned'
         if any(name == cloud or name.startswith(cloud+' ') or name.startswith(cloud+'-') for cloud in CLOUD_NAMES):return 'Cloud-synced folder; contents not scanned'
-        if name.lower() in ('memory','memories') and any(x in path for x in ['/.claude/', '/.codex/', '/.cursor/']):return 'Agent memory; contents not scanned'
+        if name.lower() in ('memory','memories') and any(
+            part in ('.claude','.codex','.cursor') or part.startswith('.claude-')
+            for part in path.split('/')[:-1]
+        ):return 'Agent memory; contents not scanned'
         if name.endswith('.app'):return 'Installed application bundle; contents not scanned'
         return ''
 

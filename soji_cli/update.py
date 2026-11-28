@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 from . import __version__
@@ -42,8 +43,12 @@ def fetch_latest(timeout=TIMEOUT):
     url = os.environ.get('SOJI_UPDATE_URL') or f'https://api.github.com/repos/{REPO}/releases/latest'
     request = urllib.request.Request(url, headers={
         'Accept': 'application/vnd.github+json', 'User-Agent': 'soji-update-check'})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        data = json.loads(response.read(65536).decode('utf-8'))
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            data = json.loads(response.read(65536).decode('utf-8'))
+    except urllib.error.HTTPError as err:
+        err.close()
+        raise
     tag = data.get('tag_name') if isinstance(data, dict) else None
     if not parse_version(tag):
         raise ValueError('release has no version tag')

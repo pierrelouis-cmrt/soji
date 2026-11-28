@@ -50,6 +50,7 @@ class NativeWalkParity(unittest.TestCase):
         (r / 'Dropbox (Work)').mkdir()
         (r / 'Tool.app/Contents').mkdir(parents=True)
         (r / '.claude/projects/x/memory').mkdir(parents=True)
+        (r / '.claude-work/projects/x/sess/tool-results/MeMoRiEs').mkdir(parents=True)
         (r / 'links').mkdir()
         (r / 'links/a').write_bytes(b'h' * 70000)
         os.link(r / 'links/a', r / 'links/b')

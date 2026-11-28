@@ -167,10 +167,13 @@ final class Walker {
             if name.count > cloud.count && name.starts(with: cloud) && (name[cloud.count] == 0x20 || name[cloud.count] == 0x2D) { return .cloud }
         }
         if low == Array("memory".utf8) || low == Array("memories".utf8) {
-            for marker in ["/.claude/", "/.codex/", "/.cursor/"] {
-                let m = Array(marker.utf8)
-                if path.count >= m.count && (0...(path.count - m.count)).contains(where: { path[$0..<($0 + m.count)].elementsEqual(m) }) { return .agentMemory }
-            }
+            let parts = path.split(separator: 0x2F, omittingEmptySubsequences: true)
+            let claude = Array(".claude".utf8), claudePrefix = Array(".claude-".utf8)
+            let codex = Array(".codex".utf8), cursor = Array(".cursor".utf8)
+            if parts.dropLast().contains(where: { part in
+                part.elementsEqual(claude) || part.elementsEqual(codex)
+                    || part.elementsEqual(cursor) || part.starts(with: claudePrefix)
+            }) { return .agentMemory }
         }
         if name.count >= 4 && name.suffix(4).elementsEqual(Array(".app".utf8)) { return .appBundle }
         return .none

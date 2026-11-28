@@ -10,14 +10,22 @@ from pathlib import Path
 
 
 def apply_judgments(scanner,findings):
+    from .catalogs import is_session_protected_path
     from .models import SESSION_HINTS
     bypath={f.path:f for f in scanner.findings}
+    catalog=getattr(scanner,'catalog',None)
+    blocked_session_paths=set()
     for data in findings:
         path=os.path.realpath(data['path'])
         if not any(path==r or path.startswith(r.rstrip('/')+'/') for r in scanner.roots):continue
         f=bypath.get(path)
         node=scanner.nodes.get(path)
         catalog_unit=f is not None and f.managed and f.hint_id in SESSION_HINTS
+        if not catalog_unit and is_session_protected_path(path,catalog,getattr(scanner,'nodes',None),scanner.findings,getattr(scanner,'home',None)):
+            blocked_session_paths.add(path)
+            if f is not None and 'Agent session directory cannot be cleaned via AI judgment; only individual managed sessions may be cleaned' not in f.holds:
+                f.holds.append('Agent session directory cannot be cleaned via AI judgment; only individual managed sessions may be cleaned')
+            continue
         if node is not None and not catalog_unit and (f is None or f.size!=node.size or f.files!=node.files):
             if f is not None:scanner.findings=[old for old in scanner.findings if old is not f]
             f=scanner.classify(node);scanner.findings.append(f);bypath[path]=f
@@ -47,5 +55,5 @@ def apply_judgments(scanner,findings):
         # personal-data tier, reviewOnly policy, or specialized integrity rule.
         # cleanCommand is evidence only; the plan uses bound native actions.
     # Prevent double-counting/cleaning a newly split child and its old parent.
-    nominated={os.path.realpath(d['path']) for d in findings}
+    nominated={os.path.realpath(d['path']) for d in findings} - blocked_session_paths
     scanner.findings=[f for f in scanner.findings if not any(p!=f.path and p.startswith(f.path.rstrip('/')+'/') for p in nominated) and not (f.path not in nominated and any(f.path.startswith(p.rstrip('/')+'/') for p in nominated))]

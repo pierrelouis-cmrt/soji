@@ -138,10 +138,13 @@ LAYOUT: list[tuple[str, int | None, float]] = [
         '.local/share/nvim/lazy/markdown-preview.nvim/app',
         '.config/coc/extensions',
     ) for rel, size in (('package.json', 64), ('package-lock.json', 64), ('node_modules/lib/index.js', PAYLOAD))],
-    # Sessions of a renamed project (code/old-name -> code/new-name).
+    # Sessions of a renamed project (code/old-name -> code/new-name), plus old/recent sessions.
     ('code/new-name/README.md', 64, 1),
     ('.claude/projects/-code-old-name/renamed.jsonl', PAYLOAD, 1.5),
     ('.claude/projects/-code-new-name/current.jsonl', PAYLOAD, 0.5),
+    ('.claude/projects/-code-old-web/ancient.jsonl', PAYLOAD, 90),
+    ('.codex/sessions/2026/11/20/rollout-recent.jsonl', PAYLOAD, 8),
+    ('.codex/archived_sessions/rollout-ancient.jsonl', PAYLOAD, 90),
 ]
 
 
@@ -178,9 +181,14 @@ def build_corpus(home: Path, now: float | None = None) -> float:
             p.write_bytes(b'x' * size)
     for session, cwd in [('-code-py-agent/session.jsonl', 'code/py-agent'),
                          ('-code-old-name/renamed.jsonl', 'code/old-name'),
-                         ('-code-new-name/current.jsonl', 'code/new-name')]:
+                         ('-code-new-name/current.jsonl', 'code/new-name'),
+                         ('-code-old-web/ancient.jsonl', 'code/old-web')]:
         line = json.dumps({'type': 'user', 'cwd': str(home / cwd)}) + '\n'
         (home / '.claude/projects' / session).write_bytes(line.encode().ljust(PAYLOAD, b' '))
+    for rel, cwd in [('.codex/sessions/2026/11/20/rollout-recent.jsonl', 'code/new-name'),
+                     ('.codex/archived_sessions/rollout-ancient.jsonl', 'code/old-web')]:
+        line = json.dumps({'type': 'session_meta', 'payload': {'cwd': str(home / cwd)}}) + '\n'
+        (home / rel).write_bytes(line.encode().ljust(PAYLOAD, b' '))
     for runtime, version in [('codex-primary-runtime', '26.1105.12137'),
                              ('codex-runtime-install-L2Mqle/payload/codex-primary-runtime', '26.1007.11041')]:
         (home / '.cache/codex-runtimes' / runtime / 'runtime.json').write_text(json.dumps({'bundleVersion': version}))
@@ -290,7 +298,7 @@ def hermetic(home: str | None = None):
         (apps.AppCatalog, 'SYSTEM_ROOTS', ()), (apps.InstalledTools, 'SYSTEM_AGENT_ROOTS', ()),
     ]
     saved = [(obj, name, obj.__dict__[name]) for obj, name, _ in patches]
-    saved_env = {k: os.environ.pop(k) for k in ('CODEX_HOME', 'GIT_CEILING_DIRECTORIES') if k in os.environ}
+    saved_env = {k: os.environ.pop(k) for k in ('CODEX_HOME', 'CODEX_SQLITE_HOME', 'GIT_CEILING_DIRECTORIES') if k in os.environ}
     if home:
         os.environ['GIT_CEILING_DIRECTORIES'] = str(Path(home).parent)
     try:

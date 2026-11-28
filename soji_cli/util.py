@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import plistlib
 import sqlite3
+import stat
 import subprocess
 from urllib.parse import quote
 
@@ -109,6 +110,7 @@ def read_plist(path):
 
 
 def timestamp(value):
+    if isinstance(value,bool):return None
     if isinstance(value,(int,float)):
         # Epoch milliseconds in some editor and T3 records.
         return float(value)/1000 if value>100_000_000_000 else float(value)
@@ -120,13 +122,84 @@ def timestamp(value):
     return None
 
 
+def _fd_dir():
+    for candidate in ('/dev/fd','/proc/self/fd'):
+        if os.path.isdir(candidate):return candidate
+    return None
+
+
+def _count_open_fds_for_id(target_id):
+    fd_dir=_fd_dir()
+    if fd_dir is None:raise OSError('Cannot inspect open file descriptors to verify SQLite target')
+    count=0
+    for name in os.listdir(fd_dir):
+        if not name.isdigit():continue
+        try:st=os.fstat(int(name))
+        except OSError:continue
+        if (st.st_dev,st.st_ino)==target_id:count+=1
+    return count
+
+
 @contextmanager
-def ro_sqlite(path):
-    con=sqlite3.connect('file:'+quote(str(Path(path).resolve()))+'?mode=ro',uri=True,timeout=2)
-    try:
-        con.execute('PRAGMA query_only=ON')
-        yield con
-    finally:con.close()
+def ro_sqlite(path,*,nofollow=False,expected_id=None):
+    if nofollow:
+        target=os.path.abspath(str(path))
+        fd=os.open(target,os.O_RDONLY|getattr(os,'O_NOFOLLOW',0))
+        wal_fd=None
+        try:
+            st=os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):raise OSError('SQLite database is not a regular file')
+            opened_id=(st.st_dev,st.st_ino)
+            if expected_id is not None and opened_id!=expected_id:
+                raise OSError('SQLite database identity changed')
+            wal_id=None;wal_nonempty=False;wal_before=0
+            try:
+                wal_fd=os.open(target+'-wal',os.O_RDONLY|getattr(os,'O_NOFOLLOW',0))
+                wst=os.fstat(wal_fd)
+                if not stat.S_ISREG(wst.st_mode):raise OSError('SQLite WAL is not a regular file')
+                wal_id=(wst.st_dev,wst.st_ino);wal_nonempty=wst.st_size>0
+            except FileNotFoundError:pass
+            before_count=_count_open_fds_for_id(opened_id)
+            if wal_id is not None and wal_nonempty:
+                wal_before=_count_open_fds_for_id(wal_id)
+            uri_path=target
+            if os.name=='posix':
+                try:
+                    import fcntl
+                    f_getpath=getattr(fcntl,'F_GETPATH',None)
+                    if f_getpath is not None:
+                        kernel_path=fcntl.fcntl(fd,f_getpath,b'\x00'*4096).split(b'\x00',1)[0].decode('utf-8','surrogateescape')
+                        if kernel_path:uri_path=kernel_path
+                except OSError:pass
+            con=sqlite3.connect('file:'+quote(uri_path)+'?mode=ro',uri=True,timeout=2)
+            try:
+                con.execute('PRAGMA query_only=ON')
+                con.execute('PRAGMA schema_version').fetchone()
+                if _count_open_fds_for_id(opened_id)<before_count+1:
+                    raise OSError('SQLite opened a different database file than verified')
+                if wal_id is not None and wal_nonempty:
+                    jmode=con.execute('PRAGMA journal_mode').fetchone()
+                    if jmode and str(jmode[0]).lower()=='wal' and _count_open_fds_for_id(wal_id)<wal_before+1:
+                        raise OSError('SQLite opened a different WAL file than verified')
+                after=os.lstat(target)
+                if stat.S_ISLNK(after.st_mode) or (after.st_dev,after.st_ino)!=opened_id:
+                    raise OSError('SQLite database changed during open')
+                yield con
+                if _count_open_fds_for_id(opened_id)<before_count+1:
+                    raise OSError('SQLite database handle changed during read')
+                post=os.lstat(target)
+                if stat.S_ISLNK(post.st_mode) or (post.st_dev,post.st_ino)!=opened_id:
+                    raise OSError('SQLite database changed during read')
+            finally:con.close()
+        finally:
+            if wal_fd is not None:os.close(wal_fd)
+            os.close(fd)
+    else:
+        con=sqlite3.connect('file:'+quote(str(Path(path).resolve()))+'?mode=ro',uri=True,timeout=2)
+        try:
+            con.execute('PRAGMA query_only=ON')
+            yield con
+        finally:con.close()
 
 
 def command(argv,timeout=8,env=None):

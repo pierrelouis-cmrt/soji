@@ -21,15 +21,12 @@ class RevalidationContext:
         now=time.monotonic()
         if batch is None or now-batch.get('context_at',float('-inf'))>=1:
             scan.collect_context()
-            from .catalogs import codex_writer_ids
-            locks=codex_writer_ids(scan.home)
             if batch is not None:
                 batch.update(context_at=now,processes=scan.processes,open_paths=scan.open_paths,
-                             warnings=scan.context_warnings,locks=locks)
+                             warnings=scan.context_warnings)
         else:
             scan.processes=batch['processes'];scan.open_paths=batch['open_paths']
-            scan.context_warnings=list(batch['warnings']);locks=batch['locks']
-        scan.writer_ids=locks
+            scan.context_warnings=list(batch['warnings'])
 
 
 @dataclasses.dataclass(frozen=True)
@@ -120,6 +117,16 @@ def _revalidate(item, plan, context):
         # Re-derive the catalog row (FindingPart policy, compound members)
         # from its catalog root, not from a bare file.
         scan.roots=[measure_root]
+    if item.get('hint')=='codex-sessions':
+        # Never reuse batch-cached Codex locks or DB timestamps across targets.
+        from .activity import read_codex_state_dbs
+        from .catalogs import codex_profile_root,read_codex_locks
+        profile=codex_profile_root(path,plan['home'],catalog_root=measure_root if measure_root!=path else None,catalog=scan.catalog)
+        locks,locks_error=read_codex_locks(scan.home,profile)
+        scan.writer_ids=locks;scan.writer_ids_error=locks_error;scan.writer_ids_base=profile
+        ident=item.get('identity') or {}
+        target_id=(ident['device'],ident['inode']) if 'device' in ident and 'inode' in ident else None
+        scan.fresh_codex_db=read_codex_state_dbs(profile,plan['home'],target_path=path,target_identity=target_id)
     if batch is not None and time.monotonic()-batch.get('inventory_at',float('-inf'))<5:
         inventories=batch['inventories']
     else:inventories=None
@@ -127,6 +134,10 @@ def _revalidate(item, plan, context):
     scan._build_findings(inventories)
     if batch is not None and inventories is None:
         batch.update(inventory_at=inventory_started,inventories=(scan.activity,scan.apps,scan.tools))
+    from .catalogs import is_session_protected_path
+    from .models import SESSION_HINTS
+    if item.get('hint') not in SESSION_HINTS and is_session_protected_path(path,scan.catalog,scan.nodes,scan.findings,plan['home']):
+        raise SafetyRefusal('Target overlaps coding-agent session history; only managed session entries may be cleaned','active-use')
     f=next((f for f in scan.findings if f.path==path),None)
     if members is not None:
         now_members=[(m['path'],m['identity']) for m in (f.members if f else [])]
